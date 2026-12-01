@@ -22,7 +22,7 @@ Std_Window :: struct {
 	cgwin: u32, // CGWindowID (0 if unknown) — lets frame reads skip AX for slow apps
 	title: string, // window title (AXTitle)
 	app:   string, // owning application name (CGWindow owner)
-	frame: CF.CGRect,
+	frame: CGRect,
 }
 
 // Minimize or unminimize a window.
@@ -171,7 +171,7 @@ primary_beats :: proc(a, b: Std_Window) -> bool {
 }
 
 @(private = "file")
-frame_area :: proc(r: CF.CGRect) -> f64 {
+frame_area :: proc(r: CGRect) -> f64 {
 	return f64(r.size.width) * f64(r.size.height)
 }
 
@@ -221,7 +221,7 @@ append_windows_of_app :: proc(out: ^[dynamic]Std_Window, pid: i32, owner: string
 			cgwin = cgwin,
 			title = title,
 			app   = strings.clone(owner),
-			frame = CF.CGRect{pos, sz},
+			frame = CGRect{pos, sz},
 		})
 	}
 }

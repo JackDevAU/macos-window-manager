@@ -21,10 +21,20 @@ foreign import cg "system:CoreGraphics.framework"
 // CoreFoundation: collection + string + number access not bound by core.
 // ---------------------------------------------------------------------------
 
-CFNumberType :: enum c.int {
-	SInt32 = 3,
-	SInt64 = 4,
-	Float64 = 6,
+// CoreGraphics geometry, declared here rather than imported: Odin's
+// core:sys/darwin/CoreGraphics also binds functions this package declares
+// itself (event taps, CGRectMakeWithDictionaryRepresentation), and the
+// duplicate foreign declarations don't compile. Layout matches <CoreGraphics>.
+CGFloat :: f64
+CGPoint :: struct {
+	x, y: CGFloat,
+}
+CGSize :: struct {
+	width, height: CGFloat,
+}
+CGRect :: struct {
+	origin: CGPoint,
+	size:   CGSize,
 }
 
 @(default_calling_convention = "c")
@@ -34,8 +44,7 @@ foreign cf {
 	CFArrayGetCount        :: proc(arr: CF.TypeRef) -> CF.Index ---
 	CFArrayGetValueAtIndex :: proc(arr: CF.TypeRef, idx: CF.Index) -> rawptr ---
 	CFDictionaryGetValue   :: proc(dict: CF.TypeRef, key: rawptr) -> rawptr ---
-	CFNumberGetValue       :: proc(num: CF.TypeRef, theType: CFNumberType, valuePtr: rawptr) -> b8 ---
-	CFStringCreateWithCString :: proc(alloc: rawptr, cStr: cstring, encoding: CF.StringEncoding) -> CF.String ---
+	CFStringCreateWithCString :: proc(alloc: rawptr, cStr: cstring, encoding: CF.StringEncoding) -> CF.StringRef ---
 }
 
 // ---------------------------------------------------------------------------
@@ -80,10 +89,10 @@ foreign ax {
 	AXIsProcessTrusted            :: proc() -> b8 ---
 	AXUIElementCreateApplication  :: proc(pid: c.int) -> AXUIElement ---
 	AXUIElementCreateSystemWide   :: proc() -> AXUIElement ---
-	AXUIElementCopyAttributeValue :: proc(element: AXUIElement, attribute: CF.String, value: ^CF.TypeRef) -> AXError ---
-	AXUIElementSetAttributeValue  :: proc(element: AXUIElement, attribute: CF.String, value: CF.TypeRef) -> AXError ---
-	AXUIElementIsAttributeSettable :: proc(element: AXUIElement, attribute: CF.String, settable: ^b8) -> AXError ---
-	AXUIElementPerformAction      :: proc(element: AXUIElement, action: CF.String) -> AXError ---
+	AXUIElementCopyAttributeValue :: proc(element: AXUIElement, attribute: CF.StringRef, value: ^CF.TypeRef) -> AXError ---
+	AXUIElementSetAttributeValue  :: proc(element: AXUIElement, attribute: CF.StringRef, value: CF.TypeRef) -> AXError ---
+	AXUIElementIsAttributeSettable :: proc(element: AXUIElement, attribute: CF.StringRef, settable: ^b8) -> AXError ---
+	AXUIElementPerformAction      :: proc(element: AXUIElement, action: CF.StringRef) -> AXError ---
 	AXValueGetValue               :: proc(value: AXValue, theType: AXValueType, valuePtr: rawptr) -> b8 ---
 	AXValueCreate                 :: proc(theType: AXValueType, valuePtr: rawptr) -> AXValue ---
 	AXUIElementSetMessagingTimeout :: proc(element: AXUIElement, timeoutInSeconds: f32) -> AXError ---
@@ -109,9 +118,9 @@ CGWindowListOption :: enum c.uint32_t {
 @(default_calling_convention = "c")
 foreign cg {
 	CGWindowListCopyWindowInfo :: proc(option: c.uint32_t, relativeToWindow: c.uint32_t) -> CF.TypeRef ---
-	CGRectMakeWithDictionaryRepresentation :: proc(dict: CF.TypeRef, rect: ^CF.CGRect) -> b8 ---
+	CGRectMakeWithDictionaryRepresentation :: proc(dict: CF.TypeRef, rect: ^CGRect) -> b8 ---
 	CGMainDisplayID :: proc() -> c.uint32_t ---
-	CGDisplayBounds :: proc(display: c.uint32_t) -> CF.CGRect ---
+	CGDisplayBounds :: proc(display: c.uint32_t) -> CGRect ---
 	CGGetActiveDisplayList :: proc(maxDisplays: c.uint32_t, activeDisplays: [^]c.uint32_t, displayCount: ^c.uint32_t) -> c.int ---
 }
 
@@ -120,7 +129,7 @@ foreign cg {
 // ---------------------------------------------------------------------------
 
 // Create an interned-ish CFString from a C string. Caller owns it (CF.Release).
-cf_str :: proc(s: cstring) -> CF.String {
+cf_str :: proc(s: cstring) -> CF.StringRef {
 	return CFStringCreateWithCString(nil, s, CF.StringEncoding(CF.StringBuiltInEncodings.UTF8))
 }
 
@@ -135,7 +144,7 @@ dict_number_i32 :: proc(dict: rawptr, key: cstring) -> (i32, bool) {
 	v := dict_get_raw(dict, key)
 	if v == nil do return 0, false
 	out: i32
-	ok := CFNumberGetValue(CF.TypeRef(v), .SInt32, &out)
+	ok := CF.NumberGetValue(CF.NumberRef(v), .SInt32Type, &out)
 	return out, bool(ok)
 }
 
@@ -143,13 +152,13 @@ dict_number_i32 :: proc(dict: rawptr, key: cstring) -> (i32, bool) {
 dict_string :: proc(dict: rawptr, key: cstring, allocator := context.allocator) -> (string, bool) {
 	v := dict_get_raw(dict, key)
 	if v == nil do return "", false
-	return CF.StringCopyToOdinString(CF.String(v), allocator)
+	return CF.StringCopyToOdinString(CF.StringRef(v), allocator)
 }
 
-dict_bounds :: proc(dict: rawptr, key: cstring) -> (CF.CGRect, bool) {
+dict_bounds :: proc(dict: rawptr, key: cstring) -> (CGRect, bool) {
 	v := dict_get_raw(dict, key)
 	if v == nil do return {}, false
-	r: CF.CGRect
+	r: CGRect
 	ok := CGRectMakeWithDictionaryRepresentation(CF.TypeRef(v), &r)
 	return r, bool(ok)
 }
@@ -253,7 +262,7 @@ ax_string :: proc(el: AXUIElement, attr: cstring, allocator := context.allocator
 	val, ok := ax_get(el, attr)
 	if !ok do return "", false
 	defer CF.Release(val)
-	return CF.StringCopyToOdinString(CF.String(val), allocator)
+	return CF.StringCopyToOdinString(CF.StringRef(val), allocator)
 }
 
 // A window's title. Caller frees the string.
@@ -266,27 +275,27 @@ ax_title :: proc(el: AXUIElement, allocator := context.allocator) -> (string, bo
 // Note: AXValueGetValue must be called *before* building the return tuple.
 // `return p, bool(AXValueGetValue(..., &p))` would copy `p` (still zero) for the
 // first result before the call mutates it — an evaluation-order trap.
-ax_position :: proc(el: AXUIElement) -> (CF.CGPoint, bool) {
+ax_position :: proc(el: AXUIElement) -> (CGPoint, bool) {
 	val, ok := ax_get(el, "AXPosition")
 	if !ok do return {}, false
 	defer CF.Release(val)
-	p: CF.CGPoint
+	p: CGPoint
 	got := bool(AXValueGetValue(AXValue(val), .CGPoint, &p))
 	return p, got
 }
 
 // A window's size.
-ax_size :: proc(el: AXUIElement) -> (CF.CGSize, bool) {
+ax_size :: proc(el: AXUIElement) -> (CGSize, bool) {
 	val, ok := ax_get(el, "AXSize")
 	if !ok do return {}, false
 	defer CF.Release(val)
-	s: CF.CGSize
+	s: CGSize
 	got := bool(AXValueGetValue(AXValue(val), .CGSize, &s))
 	return s, got
 }
 
 // Move a window (write AXPosition).
-ax_set_position :: proc(el: AXUIElement, point: CF.CGPoint) -> AXError {
+ax_set_position :: proc(el: AXUIElement, point: CGPoint) -> AXError {
 	p := point
 	v := AXValueCreate(.CGPoint, &p)
 	if v == nil do return .Failure
@@ -297,7 +306,7 @@ ax_set_position :: proc(el: AXUIElement, point: CF.CGPoint) -> AXError {
 }
 
 // Resize a window (write AXSize).
-ax_set_size :: proc(el: AXUIElement, size: CF.CGSize) -> AXError {
+ax_set_size :: proc(el: AXUIElement, size: CGSize) -> AXError {
 	s := size
 	v := AXValueCreate(.CGSize, &s)
 	if v == nil do return .Failure
@@ -342,7 +351,7 @@ ax_settable :: proc(el: AXUIElement, attr: cstring) -> bool {
 // still on-screen, then be moved off (moving off clamps to a thin sliver). The
 // default grow heuristic would otherwise move the small window off first, where
 // growing it drags it back on-screen.
-set_frame :: proc(w: AXUIElement, rect: CF.CGRect, size_first := false) {
+set_frame :: proc(w: AXUIElement, rect: CGRect, size_first := false) {
 	cur, _ := ax_size(w)
 	grow := f64(rect.size.width) > f64(cur.width) + 0.5 || f64(rect.size.height) > f64(cur.height) + 0.5
 	if grow && !size_first {
@@ -377,7 +386,7 @@ first_window :: proc(pid: i32) -> (AXUIElement, bool) {
 // so it's safe to call for windows of AX-slow apps (the focus ring uses this
 // when the focused window's app is in backoff). Same global coordinate space
 // as AXPosition.
-window_bounds :: proc(win_id: u32) -> (CF.CGRect, bool) {
+window_bounds :: proc(win_id: u32) -> (CGRect, bool) {
 	if win_id == 0 do return {}, false
 	opts := u32(CGWindowListOption.OnScreenOnly) | u32(CGWindowListOption.ExcludeDesktopElements)
 	arr := CGWindowListCopyWindowInfo(opts, 0)

@@ -70,14 +70,14 @@ event_mask_bit :: proc(type: u32) -> u64 {
 
 @(default_calling_convention = "c")
 foreign cfrl {
-	kCFRunLoopDefaultMode: CF.String
-	kCFRunLoopCommonModes: CF.String
+	kCFRunLoopDefaultMode: CF.StringRef
+	kCFRunLoopCommonModes: CF.StringRef
 
 	CFRunLoopGetCurrent :: proc() -> CFRunLoop ---
 	CFRunLoopRun        :: proc() ---
 	CFRunLoopStop       :: proc(rl: CFRunLoop) ---
-	CFRunLoopAddSource  :: proc(rl: CFRunLoop, source: CFRunLoopSource, mode: CF.String) ---
-	CFRunLoopAddTimer   :: proc(rl: CFRunLoop, timer: CFRunLoopTimer, mode: CF.String) ---
+	CFRunLoopAddSource  :: proc(rl: CFRunLoop, source: CFRunLoopSource, mode: CF.StringRef) ---
+	CFRunLoopAddTimer   :: proc(rl: CFRunLoop, timer: CFRunLoopTimer, mode: CF.StringRef) ---
 
 	CFAbsoluteTimeGetCurrent :: proc() -> CFAbsoluteTime ---
 	CFRunLoopTimerCreate :: proc(alloc: rawptr, fireDate: CFAbsoluteTime, interval: CFTimeInterval, flags: u64, order: CF.Index, callout: CFRunLoopTimerCallBack, ctx: rawptr) -> CFRunLoopTimer ---
@@ -100,7 +100,7 @@ foreign cgrl {
 	CGEventTapEnable :: proc(tap: CFMachPort, enable: b8) ---
 	CGEventGetIntegerValueField :: proc(event: CGEvent, field: u32) -> i64 ---
 	CGEventGetFlags :: proc(event: CGEvent) -> u64 ---
-	CGEventGetLocation :: proc(event: CGEvent) -> CF.CGPoint ---
+	CGEventGetLocation :: proc(event: CGEvent) -> CGPoint ---
 
 	// Synthesis (for self-testing the tap).
 	CGEventSourceCreate :: proc(stateID: u32) -> rawptr ---
@@ -108,7 +108,7 @@ foreign cgrl {
 	CGEventSetFlags :: proc(event: CGEvent, flags: u64) ---
 	CGEventPost :: proc(tap: u32, event: CGEvent) ---
 
-	CGWarpMouseCursorPosition :: proc(newCursorPosition: CF.CGPoint) -> i32 ---
+	CGWarpMouseCursorPosition :: proc(newCursorPosition: CGPoint) -> i32 ---
 	CGAssociateMouseAndMouseCursorPosition :: proc(connected: b8) -> i32 ---
 }
 
@@ -116,7 +116,7 @@ foreign cgrl {
 // same space as AXPosition). Works across displays. The re-associate call
 // cancels the ~0.25s input freeze CGWarpMouseCursorPosition otherwise imposes.
 warp_mouse :: proc(x, y: f64) {
-	CGWarpMouseCursorPosition(CF.CGPoint{CF.CGFloat(x), CF.CGFloat(y)})
+	CGWarpMouseCursorPosition(CGPoint{CGFloat(x), CGFloat(y)})
 	CGAssociateMouseAndMouseCursorPosition(true)
 }
 

@@ -21,7 +21,7 @@ USAGE :: `niri-mac commands:
   strip-demo           visualize the niri scrollable-strip engine (moves nothing)
   bar-demo             float the status bar mid-screen for a few seconds (visual check)
 
-daemon (scrollable tiling; dry-run by default — logs intended moves):
+daemon (scrollable tiling; tiles on start — Alt+T toggles native macOS):
   daemon [App]         run the daemon; with App, manage only that app's windows (safe for live test)
   sync                 (re)build the strip from current standard windows
   state                show the strip + the layout the effector would apply
@@ -37,7 +37,7 @@ daemon (scrollable tiling; dry-run by default — logs intended moves):
   settings             open the settings window (gear on the bar / Alt+S)
   workspace <n>        switch to workspace n (others hidden)
   move-to-workspace <n>  send the focused window to workspace n
-  live on|off          apply layout to real windows (off = dry-run) — disable your other WM first
+  live on|off          tiling on / off (off = native macOS: windows restored, only Alt+T listens)
   stage                mirror the focused window onto the share Stage (Alt+P)
   stage-hide           stop the Stage capture and hide it
   stop                 stop the daemon (graceful: restores windows)
@@ -269,7 +269,7 @@ collect_onscreen_windows :: proc() -> map[i32]string {
 		fmt.printfln(
 			"  pid=%d  win#%d  %-24s (%.0f,%.0f  %.0fx%.0f)",
 			pid, num, app,
-			f64(rect.x), f64(rect.y), f64(rect.width), f64(rect.height),
+			f64(rect.origin.x), f64(rect.origin.y), f64(rect.size.width), f64(rect.size.height),
 		)
 
 		if pid in pids {
@@ -358,7 +358,7 @@ cmd_poke :: proc(app_name: string) {
 	// The make-or-break test: try to shove the window far off the right edge and
 	// see whether the app honors it (parkable) or the OS/app clamps it back.
 	fmt.println("\n-- off-screen parking test --")
-	park := CF.CGPoint{disp.origin.x + disp.size.width + 4000, disp.origin.y + 200}
+	park := mac.CGPoint{disp.origin.x + disp.size.width + 4000, disp.origin.y + 200}
 	mac.ax_set_position(w, park)
 	pause()
 	actual, _ := mac.ax_position(w)
@@ -383,13 +383,13 @@ report :: proc(label: string, w: mac.AXUIElement) {
 	fmt.printfln("  %-16s (%.0f,%.0f  %.0fx%.0f)", label, f64(p.x), f64(p.y), f64(s.width), f64(s.height))
 }
 
-do_move :: proc(w: mac.AXUIElement, label: string, p: CF.CGPoint) {
+do_move :: proc(w: mac.AXUIElement, label: string, p: mac.CGPoint) {
 	mac.ax_set_position(w, p)
 	pause()
 	report(label, w)
 }
 
-do_size :: proc(w: mac.AXUIElement, label: string, s: CF.CGSize) {
+do_size :: proc(w: mac.AXUIElement, label: string, s: mac.CGSize) {
 	mac.ax_set_size(w, s)
 	pause()
 	report(label, w)
@@ -611,14 +611,14 @@ win_rect :: proc(w: mac.AXUIElement) -> layout.Rect {
 	return {f64(p.x), f64(p.y), f64(s.width), f64(s.height)}
 }
 
-to_rect :: proc(r: CF.CGRect) -> layout.Rect {
+to_rect :: proc(r: mac.CGRect) -> layout.Rect {
 	return {f64(r.origin.x), f64(r.origin.y), f64(r.size.width), f64(r.size.height)}
 }
 
-to_cg :: proc(r: layout.Rect) -> CF.CGRect {
-	return CF.CGRect{
-		CF.CGPoint{CF.CGFloat(r.x), CF.CGFloat(r.y)},
-		CF.CGSize{CF.CGFloat(r.w), CF.CGFloat(r.h)},
+to_cg :: proc(r: layout.Rect) -> mac.CGRect {
+	return mac.CGRect{
+		mac.CGPoint{mac.CGFloat(r.x), mac.CGFloat(r.y)},
+		mac.CGSize{mac.CGFloat(r.w), mac.CGFloat(r.h)},
 	}
 }
 
