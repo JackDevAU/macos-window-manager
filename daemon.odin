@@ -61,7 +61,7 @@ Daemon :: struct {
 	focused_monitor: int,
 	reg:        map[layout.Window_Id]Managed,
 	next_id:    u64,
-	live:           bool, // false => dry-run effector (default)
+	live:           bool, // global tiling switch; false = native macOS (daemon idles, only Alt+T listens)
 	manage_app:     string,
 	hide_offscreen: bool, // off-view windows: park off-screen (no animation) vs minimize
 	mode:           Layout_Mode, // columns (scrollable strip) vs grid
@@ -155,6 +155,14 @@ activation_guard_done :: proc(guard_pid, frontmost_pid: i32, now, deadline: mac.
 	return frontmost_pid == guard_pid || now >= deadline
 }
 
+// The global tiling switch: Alt+T with no other modifier. It's the only chord
+// the event tap acts on while tiling is off.
+is_enable_chord :: proc(keycode: i64, flags: u64) -> bool {
+	if keycode != KEY_T do return false
+	others := mac.FLAG_SHIFT | mac.FLAG_CONTROL | mac.FLAG_COMMAND
+	return (flags & mac.FLAG_ALT) != 0 && (flags & others) == 0
+}
+
 FOCUS_HOLD_TICKS :: 3
 CLICK_SYNC_TICKS :: 4
 ACTIVATE_TIMEOUT :: mac.CFAbsoluteTime(2.0) // give up waiting for a window to come frontmost
@@ -206,7 +214,8 @@ Alt + 1 – 9                focus window n
 Alt + Shift + 1 – 9        move focused window to slot n
 Ctrl + 1 – 9               switch to workspace n
 Ctrl + Shift + 1 – 9       move focused window to workspace n
-Alt + t                    pause / resume tiling
+Alt + t                    tiling on / off (off = native macOS, only Alt+T listens)
+Alt + Shift + t            tiling on / off for the focused monitor only
 Alt + s                    open this settings window
 Alt + p                    mirror the focused window to the share Stage
 Cmd + Tab                  native macOS switcher (the WM follows your pick)`
@@ -278,9 +287,9 @@ run_daemon :: proc(manage_app: string = "") {
 
 	scope := manage_app == "" ? "all apps" : manage_app
 	fmt.printfln("niri-mac daemon listening on %s", SOCKET_PATH)
-	fmt.printfln("  managing %s, TILING (use `wm live off` or Alt+T to pause)", scope)
+	fmt.printfln("  managing %s, TILING (Alt+T or `wm live off` turns it off -> native macOS)", scope)
 	if g_tap != nil && input_ok {
-		fmt.println("  hotkeys: ENABLED (Alt+hjkl focus, r=width m=maximize g=grid/columns f=float ,/.=consume/expel Alt+Shift+,=group 1-9=focus, Ctrl+1-9=workspace, t=tiling this monitor; Cmd+Tab is native)")
+		fmt.println("  hotkeys: ENABLED (Alt+hjkl focus, r=width m=maximize g=grid/columns f=float ,/.=consume/expel Alt+Shift+,=group 1-9=focus, Ctrl+1-9=workspace, t=tiling on/off, Shift+t=this monitor; Cmd+Tab is native)")
 	} else {
 		fmt.println("  hotkeys: NOT ACTIVE — grant Input Monitoring to your terminal in")
 		fmt.println("           System Settings > Privacy & Security > Input Monitoring, then restart the daemon")
@@ -311,7 +320,7 @@ run_daemon :: proc(manage_app: string = "") {
 
 	mac.wm_bar_hide()
 	mac.wm_ring_hide()
-	restore_all() // put windows back where they were before exiting
+	restore_all(async = false) // put windows back where they were (writers are gone)
 	ipc_cleanup()
 	clear_registry()
 	destroy_monitors()
@@ -410,7 +419,10 @@ SLOW_LANE_MS :: 2000
 
 slow_lane_loop :: proc() {
 	for !g_slow_quit {
-		wins := mac.slow_app_windows(g.manage_app)
+		// Tiling off: leave slow apps alone (this is the most expensive AX
+		// traffic the daemon generates).
+		wins: [dynamic]mac.Std_Window
+		if sync.atomic_load(&g.live) do wins = mac.slow_app_windows(g.manage_app)
 		if len(wins) > 0 {
 			sync.mutex_lock(&g_slow_mu)
 			// Replace any undrained batch — newest data wins.
@@ -546,6 +558,12 @@ socket_cb :: proc "c" (f: mac.CFFileDescriptor, types: u64, info: rawptr) {
 @(private = "file")
 timer_cb :: proc "c" (timer: mac.CFRunLoopTimer, info: rawptr) {
 	context = runtime.default_context()
+	if !g.live {
+		// Tiling off: no AX polling at all. (Display changes are picked up by
+		// the full_resync that turning tiling back on runs.)
+		refresh_settings() // no-op unless the settings window is open
+		return
+	}
 	// Display hotplug: if the active display set or any display's geometry no
 	// longer matches what build_monitors captured (unplug, swap, resolution
 	// change), rebuild the monitors and re-adopt windows from scratch so nothing
@@ -574,6 +592,7 @@ timer_cb :: proc "c" (timer: mac.CFRunLoopTimer, info: rawptr) {
 @(private = "file")
 focus_cb :: proc "c" (timer: mac.CFRunLoopTimer, info: rawptr) {
 	context = runtime.default_context()
+	if !g.live do return // tiling off: don't follow focus, raise, or warp the mouse
 	if len(g.monitors) == 0 do return // displays asleep/mid-reconfigure: cur_strip would crash; timer_cb rebuilds on wake
 
 	// A slow window the user paused on: once the dwell passes and focus is still
@@ -640,6 +659,18 @@ tap_cb :: proc "c" (proxy: mac.CGEventTapProxy, type: u32, event: mac.CGEvent, u
 	context = runtime.default_context()
 	if type == mac.kCGEventTapDisabledByTimeout || type == mac.kCGEventTapDisabledByUserInput {
 		if g_tap != nil do mac.CGEventTapEnable(g_tap, true)
+		return event
+	}
+	if !g.live {
+		// Tiling off: native macOS. Every key and click passes through untouched
+		// except the one chord that turns tiling back on.
+		if type == mac.kCGEventKeyDown {
+			keycode := mac.CGEventGetIntegerValueField(event, mac.kCGKeyboardEventKeycode)
+			if is_enable_chord(keycode, mac.CGEventGetFlags(event)) {
+				set_live(true)
+				return mac.CGEvent(nil)
+			}
+		}
 		return event
 	}
 	if type == mac.kCGEventKeyDown {
@@ -776,6 +807,14 @@ dispatch_hotkey :: proc(keycode: i64, flags: u64) -> bool {
 		return true
 	}
 
+	// Alt+T turns tiling off everywhere (back to native macOS; Alt+T again
+	// re-enables — see tap_cb). Self-contained: the generic tail would re-raise
+	// and warp the mouse after we've let go of the windows.
+	if is_enable_chord(keycode, flags) {
+		set_live(false)
+		return true
+	}
+
 	handled := true
 	switch keycode {
 	case KEY_H:
@@ -804,9 +843,10 @@ dispatch_hotkey :: proc(keycode: i64, flags: u64) -> bool {
 	case KEY_PERIOD:
 		layout.expel_from_column(cur_strip())
 	case KEY_T:
-		// Alt+T toggles tiling for the FOCUSED monitor only (per-monitor);
-		// the global master stays on `wm live` / the settings toggle.
-		set_monitor_live(g.focused_monitor, !g.monitors[g.focused_monitor].live)
+		// Alt+Shift+T toggles tiling for the FOCUSED monitor only (it stays
+		// managed — bar and hotkeys remain); plain Alt+T is the global switch.
+		if shift do set_monitor_live(g.focused_monitor, !g.monitors[g.focused_monitor].live)
+		else do handled = false
 	case:
 		if n, is_digit := digit_for_keycode(keycode); is_digit {
 			if shift do move_focused_to_slot(n)
@@ -849,8 +889,13 @@ daemon_handle :: proc(cmd: string) -> (string, bool) {
 	op := len(parts) > 0 ? parts[0] : ""
 	stop := false
 
+	if !g.live && !allowed_while_off(op) {
+		fmt.sbprintln(&b, "tiling is OFF (native macOS) — `wm live on` or Alt+T to enable")
+		return strings.to_string(b), false
+	}
+
 	if op != "ping" && op != "quit" && op != "stop" && op != "sync" {
-		reconcile()
+		reconcile() // no-op while tiling is off
 	}
 
 	switch op {
@@ -941,7 +986,6 @@ daemon_handle :: proc(cmd: string) -> (string, bool) {
 		} else if len(parts) > 1 && parts[1] == "off" {
 			set_live(false)
 		}
-		fmt.sbprintfln(&b, "effector: %s", g.live ? "LIVE" : "dry-run")
 		render_state(&b)
 	case "monitor-tiling":
 		// Per-monitor tiling for the focused monitor (same as Alt+T).
@@ -1012,6 +1056,18 @@ daemon_handle :: proc(cmd: string) -> (string, bool) {
 	}
 
 	return strings.to_string(b), stop
+}
+
+// IPC commands that still make sense with tiling off: lifecycle, the switch
+// itself, and config (which takes effect when tiling comes back). Anything that
+// would focus, move, or lay out windows is refused.
+allowed_while_off :: proc(op: string) -> bool {
+	switch op {
+	case "ping", "quit", "stop", "live", "state", "settings",
+	     "ignore", "unignore", "mode", "hide-mode", "stage", "stage-hide":
+		return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -1410,6 +1466,7 @@ should_tile :: proc(w: mac.Std_Window) -> bool {
 
 @(private = "file")
 reconcile :: proc() -> (added: int, removed: int, retagged: int) {
+	if !g.live do return // tiling off: adopt nothing, poll no app over AX
 	if len(g.monitors) == 0 do return // no displays to home windows on; timer_cb rebuilds on wake
 	wins := mac.standard_windows(g.manage_app)
 	defer delete(wins)
@@ -1535,7 +1592,11 @@ reconcile :: proc() -> (added: int, removed: int, retagged: int) {
 
 @(private = "file")
 render_state :: proc(b: ^strings.Builder) {
-	fmt.sbprintfln(b, "monitor %d/%d  (effector=%s)", g.focused_monitor + 1, len(g.monitors), g.live ? "LIVE" : "dry-run")
+	if !g.live {
+		fmt.sbprintln(b, "tiling: OFF (native macOS) — `wm live on` or Alt+T to enable")
+		return
+	}
+	fmt.sbprintfln(b, "monitor %d/%d  (tiling ON)", g.focused_monitor + 1, len(g.monitors))
 
 	for mon, mi in g.monitors {
 		s := &mon.workspaces[mon.focused_ws].strip
@@ -1578,6 +1639,12 @@ render_state :: proc(b: ^strings.Builder) {
 // All monitors are always laid out; only the focused workspace of each shows.
 @(private = "file")
 run_effector :: proc(b: ^strings.Builder) {
+	if !g.live {
+		// Tiling off: no layout, no bar, no ring — never put them back on screen.
+		mac.wm_ring_hide()
+		mac.wm_bar_hide()
+		return
+	}
 	for mi in 0 ..< len(g.monitors) do apply_monitor(b, mi)
 	update_focus_ring()
 	update_bar()
@@ -1717,9 +1784,9 @@ set_monitor_bar :: proc(mi: int) {
 	}
 	status_c := strings.clone_to_cstring(status)
 	delete(status)
-	// Per-monitor tiling state: global-off shows dry-run everywhere; otherwise
-	// each bar shows whether ITS monitor is tiling or freeform ("manual").
-	tiling_label := !g.live ? "dry-run" : (mon.live ? "tiling" : "manual")
+	// Per-monitor tiling state (bars only exist while tiling is on globally):
+	// whether THIS monitor is tiling or freeform ("manual").
+	tiling_label := mon.live ? "tiling" : "manual"
 	mode_c := strings.clone_to_cstring(tiling_label)
 	append(&cstrs, status_c, mode_c)
 	append(&segs, mac.WMBarSeg{app = status_c, title = mode_c, window_id = mac.WM_BAR_NONE})
@@ -1818,7 +1885,7 @@ refresh_settings :: proc() {
 
 	cfg := fmt.aprintf(
 		"Tiling: %s      Layout: %s      Hide: %s      Gap: %dpx",
-		g.live ? "on" : "paused (dry-run)",
+		g.live ? "on" : "off (native macOS)",
 		mode_name(g.mode),
 		g.hide_offscreen ? "off-screen" : "minimize",
 		int(GAP),
@@ -1842,7 +1909,7 @@ clip :: proc(s: string, n: int) -> string {
 }
 
 // Draw the focus ring around the focused window's *actual* current frame, so it
-// gives visible feedback even in dry-run (where windows aren't moved).
+// sits exactly where the window was put.
 @(private = "file")
 update_focus_ring :: proc() {
 	if len(g.monitors) == 0 {
@@ -1904,23 +1971,80 @@ park_rect :: proc(r, vp, bounds: layout.Rect, open_left, open_right: bool) -> la
 
 // Restore every managed window to the frame it had when first managed, so
 // un-tiling (or stopping the daemon) puts windows back where they were.
+// `async` routes the frame writes through the writer threads (never block the
+// tap on a slow app); daemon shutdown passes false because the writers are
+// already gone by then. Also records the restored frame as `placed`, so a later
+// effector pass sees the window is out of place and re-tiles it.
 @(private = "file")
-restore_all :: proc() {
+restore_all :: proc(async := true) {
 	ids: [dynamic]layout.Window_Id
 	defer delete(ids)
-	for id, m in g.reg {
-		mac.ax_set_minimized(m.ax, false)
-		mac.set_frame(m.ax, to_cg(m.orig))
-		append(&ids, id)
+	for id, m in g.reg do append(&ids, id)
+	for id in ids {
+		m := g.reg[id]
+		if m.hidden == .Minimized do mac.ax_set_minimized(m.ax, false)
+		if async {
+			enqueue_frame(m.ax, m.orig, false, m.loose)
+		} else {
+			mac.set_frame(m.ax, to_cg(m.orig))
+		}
+		set_placed(id, m.orig)
+		set_hidden(id, .None)
 	}
-	for id in ids do set_hidden(id, .None)
 }
 
-// Toggle the effector. Turning it off restores all managed windows.
+// Global tiling switch (Alt+T, `wm live on|off`, the settings toggle).
+//
+// Off means the native macOS experience: windows go back where they were, the
+// bar and focus ring disappear, every hotkey except Alt+T passes through, and
+// the daemon stops polling apps over AX (no reconcile, no focus-follow, no slow
+// lane). The registry is dropped entirely, so turning tiling back on adopts the
+// windows fresh — remembering their *current* frames as the restore point.
 @(private = "file")
 set_live :: proc(on: bool) {
-	if g.live && !on do restore_all()
-	g.live = on
+	if g.live == on do return
+	if !on {
+		restore_all()
+		clear_registry()
+		for &mon in g.monitors {
+			for &w in mon.workspaces do layout.strip_destroy(&w.strip)
+			clear(&mon.workspaces)
+			append(&mon.workspaces, Workspace{strip = layout.make_strip(GAP)})
+			mon.focused_ws = 0
+		}
+		// Drop any undrained slow-lane batch: it would be stale by re-enable.
+		sync.mutex_lock(&g_slow_mu)
+		for w in g_slow_wins do mac.std_window_destroy(w)
+		clear(&g_slow_wins)
+		sync.mutex_unlock(&g_slow_mu)
+		reset_focus_tracking()
+		sync.atomic_store(&g.live, false)
+		mac.wm_ring_hide()
+		mac.wm_bar_hide()
+		fmt.println("tiling OFF — native macOS (Alt+T to re-enable)")
+		return
+	}
+	sync.atomic_store(&g.live, true)
+	reset_focus_tracking()
+	full_resync() // re-read displays + adopt every window as it is right now
+	// Start focused on whatever the user was working in, not the newest window.
+	if id, ok := frontmost_managed(); ok {
+		focus_window_id(id)
+		g_last_synced_id = id
+	}
+	run_effector(nil)
+	fmt.println("tiling ON")
+}
+
+// Forget every in-flight focus heuristic (deferred raises, activation guards,
+// click-sync), so nothing from before a tiling toggle fires after it.
+@(private = "file")
+reset_focus_tracking :: proc() {
+	g_focus_hold = 0
+	g_click_sync = 0
+	g_last_synced_id = 0
+	g_activating_pid = 0
+	g_pending_raise_id = 0
 }
 
 // Restore just monitor `mi`'s managed windows to where they were before tiling

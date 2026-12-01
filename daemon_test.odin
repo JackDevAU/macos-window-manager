@@ -2,6 +2,7 @@ package main
 
 import "core:testing"
 import "layout"
+import mac "macos"
 
 // Tests for the daemon's pure tick decisions.
 
@@ -133,4 +134,30 @@ test_activation_guard :: proc(t: ^testing.T) {
 	testing.expect(t, !activation_guard_done(42, 1, 0.0, 2.0)) // still activating: keep suppressing
 	testing.expect(t, activation_guard_done(42, 42, 0.0, 2.0)) // frontmost now: guard lifts
 	testing.expect(t, activation_guard_done(42, 1, 2.0, 2.0)) // deadline hit: give up
+}
+
+// --- tiling off: only the enable chord is honoured ---------------------------
+
+@(test)
+test_enable_chord_is_plain_alt_t :: proc(t: ^testing.T) {
+	testing.expect(t, is_enable_chord(KEY_T, mac.FLAG_ALT))
+}
+
+@(test)
+test_enable_chord_rejects_other_keys_and_modifiers :: proc(t: ^testing.T) {
+	testing.expect(t, !is_enable_chord(KEY_T, 0)) // bare T is typing
+	testing.expect(t, !is_enable_chord(KEY_H, mac.FLAG_ALT)) // other hotkeys stay native
+	testing.expect(t, !is_enable_chord(KEY_T, mac.FLAG_ALT | mac.FLAG_SHIFT)) // per-monitor toggle
+	testing.expect(t, !is_enable_chord(KEY_T, mac.FLAG_ALT | mac.FLAG_COMMAND))
+	testing.expect(t, !is_enable_chord(KEY_T, mac.FLAG_ALT | mac.FLAG_CONTROL))
+}
+
+@(test)
+test_ipc_while_off_refuses_window_commands :: proc(t: ^testing.T) {
+	for op in ([]string{"live", "stop", "state", "ping", "ignore"}) {
+		testing.expectf(t, allowed_while_off(op), "%s should work with tiling off", op)
+	}
+	for op in ([]string{"focus-left", "sync", "workspace", "float", "monitor-tiling", "focus-window"}) {
+		testing.expectf(t, !allowed_while_off(op), "%s must not touch windows with tiling off", op)
+	}
 }

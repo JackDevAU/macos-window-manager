@@ -57,8 +57,10 @@ Settings > Privacy & Security):
 
 Grant them to whatever runs `wm` (your terminal in development, or the `wm`
 binary itself when run headless). **Disable any other window manager first** or
-they'll fight. Pause tiling any time with `Alt+T` (or `wm live off`); stop the
-daemon and restore windows with `wm stop`. Run `wm help` for the full list of
+they'll fight. Turn tiling off any time with `Alt+T` (or `wm live off`): windows
+go back where they were, the bar and focus ring disappear, every other hotkey
+passes through, and the daemon stops polling apps — it's plain macOS until you
+press `Alt+T` again. Stop the daemon and restore windows with `wm stop`. Run `wm help` for the full list of
 CLI commands.
 
 ## Hotkeys
@@ -82,7 +84,8 @@ The modifier is **Alt** (Option).
 | `Alt + Shift + 1-9` | move focused window to slot n |
 | `Ctrl + 1-9` | switch to workspace n |
 | `Ctrl + Shift + 1-9` | move focused window to workspace n |
-| `Alt + t` | pause / resume tiling |
+| `Alt + t` | tiling on / off (off = native macOS; only `Alt + t` stays bound) |
+| `Alt + Shift + t` | tiling on / off for the focused monitor only |
 | `Alt + s` | open the settings window |
 | `Alt + p` | mirror the focused window to the share Stage |
 | `Cmd + Tab` | native macOS switcher (the WM follows your pick) |

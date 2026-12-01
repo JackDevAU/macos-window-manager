@@ -110,15 +110,15 @@ display_for_point :: proc(px, py: f64) -> (u32, bool) {
 
 // The usable rect (menu bar / Dock excluded) of a display. Falls back to the
 // full display bounds if the NSScreen shim has no entry for it.
-visible_frame :: proc(display_id: u32) -> CF.CGRect {
+visible_frame :: proc(display_id: u32) -> CGRect {
 	frames: [16]WMVisibleFrame
 	n := int(wm_visible_frames(raw_data(frames[:]), 16))
 	for i in 0 ..< n {
 		f := frames[i]
 		if f.display_id == display_id {
-			return CF.CGRect{
-				CF.CGPoint{CF.CGFloat(f.x), CF.CGFloat(f.y)},
-				CF.CGSize{CF.CGFloat(f.w), CF.CGFloat(f.h)},
+			return CGRect{
+				CGPoint{CGFloat(f.x), CGFloat(f.y)},
+				CGSize{CGFloat(f.w), CGFloat(f.h)},
 			}
 		}
 	}
